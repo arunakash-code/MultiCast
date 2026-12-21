@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.pyc
+settings.json
+multicast.log
+
+# Android / Gradle build output and machine-specific files
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+*.iml
+
+# OS
+Thumbs.db
+.DS_Store
