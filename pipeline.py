@@ -444,6 +444,7 @@ class CastJob:
         self.url = None
         self.playing_casts = []
         self.fps_now = None
+        self.control_server = self.control_code = None
 
     def ev(self, kind, value=""):
         self.events.put((kind, (self.id, value)))
@@ -592,6 +593,30 @@ class CastJob:
         names = self.sender.names() if self.sender else []
         return names + [c.name for c in self.playing_casts]
 
+    # ---- remote control: let the receiving PCs use their mouse and keyboard on this screen
+    def allow_control(self, server):
+        """Returns the 6-digit code receivers must type. Raises OSError if casting hasn't started yet."""
+        import remote
+        if not self.sender:
+            raise OSError("Wait until casting has started.")
+        sender = self.sender
+        self.control_server = server
+        self.control_code = server.allow(sender.stream_id, remote.monitor_rect(self.src), sender.hosts,
+                                         lambda kind, text: self.ev(kind, text))
+        return self.control_code
+
+    def revoke_control(self):
+        server = getattr(self, "control_server", None)
+        if server and self.sender:
+            server.revoke(self.sender.stream_id)
+        self.control_code = None
+
+    def controllers(self):
+        server = getattr(self, "control_server", None)
+        if not server or not self.sender or not getattr(self, "control_code", None):
+            return []
+        return server.controllers(self.sender.stream_id)
+
     # ---- process handling
     def _read_stats(self, proc):
         buf = b""
@@ -635,6 +660,7 @@ class CastJob:
 
     def stop(self):
         self.stopped.set()
+        self.revoke_control()
         for c in self.playing_casts:
             try:
                 c.quit_app()

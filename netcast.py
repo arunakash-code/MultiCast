@@ -298,6 +298,10 @@ class FanOutSender:
         if left == 0 and not self.stopped.is_set():
             self.on_event("empty", "")
 
+    def hosts(self):
+        with self.tlock:
+            return [t.dev["host"] for t in self.targets]
+
     def names(self):
         with self.tlock:
             return [t.name for t in self.targets]
@@ -417,6 +421,9 @@ class _Incoming:
         self.hwnd = None
         self.title = ""
         self.closed = False
+        self.stream_id = ""
+        self.kind = ""
+        self.ctrl = None         # remote.ControlClient while this PC controls that sender
 
 
 class GridReceiver:
@@ -438,6 +445,8 @@ class GridReceiver:
         self.layout, self.monitor, self.on_top = "grid", 0, False
         self.audio_num = None          # which sender's sound plays
         self.solo_num = None
+        self.forwarder = None          # remote.InputForwarder, while controlling any sender
+        self.on_pause = None
 
     # ------------------------------------------------------------ control
     def start(self):
@@ -464,6 +473,9 @@ class GridReceiver:
 
     def stop(self):
         self.running = False
+        if self.forwarder:
+            self.forwarder.stop()
+            self.forwarder = None
         if self.responder:
             self.responder.stop()
         for s in self.servers:
@@ -483,7 +495,49 @@ class GridReceiver:
     def list(self):
         with self.lock:
             return [dict(num=s.num, name=s.name, w=s.w, h=s.h, codec=s.fmt, audio=s.num == self.audio_num,
-                         solo=s.num == self.solo_num) for s in self.sessions]
+                         solo=s.num == self.solo_num, can_control=s.kind == "pc" and bool(s.stream_id),
+                         control=bool(s.ctrl and not s.ctrl.closed.is_set())) for s in self.sessions]
+
+    # ------------------------------------------------------------ remote control (this PC's mouse/keyboard -> sender)
+    def control(self, num, code):
+        """Starts controlling a casting PC. Raises PermissionError / OSError with a readable reason."""
+        import remote
+        with self.lock:
+            ses = next((s for s in self.sessions if s.num == num), None)
+        if not ses:
+            raise OSError("That screen is no longer showing.")
+        client = remote.ControlClient(ses.addr[0], ses.stream_id, code, self.name,
+                                      on_closed=lambda: threading.Thread(target=self._control_ended, daemon=True).start())
+        old, ses.ctrl = ses.ctrl, client
+        if old:
+            old.close()
+        if not self.forwarder:
+            self.forwarder = remote.InputForwarder(self._control_targets, self.on_pause)
+            self.forwarder.start()
+        self.forwarder.paused = False
+        self.on_change()
+
+    def release_control(self, num):
+        with self.lock:
+            ses = next((s for s in self.sessions if s.num == num), None)
+        if ses and ses.ctrl:
+            ses.ctrl.close()
+            ses.ctrl = None
+        self._maybe_stop_forwarder()
+        self.on_change()
+
+    def _control_ended(self):
+        self._maybe_stop_forwarder()
+        self.on_change()
+
+    def _control_targets(self):
+        # called from the input hook: no locks, just a snapshot
+        return [(s.hwnd, s.w, s.h, s.ctrl) for s in list(self.sessions) if s.ctrl and s.hwnd]
+
+    def _maybe_stop_forwarder(self):
+        if self.forwarder and not any(s.ctrl and not s.ctrl.closed.is_set() for s in list(self.sessions)):
+            self.forwarder.stop()
+            self.forwarder = None
 
     def set_layout(self, layout, monitor, on_top=False):
         with self.lock:
@@ -600,6 +654,9 @@ class GridReceiver:
         if ses.closed:
             return
         ses.closed = True
+        if ses.ctrl:
+            ses.ctrl.close()
+            ses.ctrl = None
         for p in (ses.vproc, ses.aproc):
             if p:
                 try:
@@ -623,6 +680,7 @@ class GridReceiver:
                 if nxt:
                     self.audio_num = nxt.num
                     self._start_audio(nxt)
+        self._maybe_stop_forwarder()
         self.arrange()
         self.on_change()
 
@@ -650,6 +708,7 @@ class GridReceiver:
             hdr = json.loads(_read_exact(conn, n).decode("utf-8"))
             ses.name = hdr.get("name", addr[0])
             ses.fmt = "hevc" if hdr.get("codec") == "hevc" else "h264"
+            ses.stream_id, ses.kind = str(hdr.get("id", "")), str(hdr.get("kind", ""))
             with self.lock:
                 self.sessions.append(ses)
                 if self.audio_num is None:

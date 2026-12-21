@@ -13,9 +13,10 @@ import threading
 import time
 import tkinter as tk
 import webbrowser
-from tkinter import messagebox, ttk
+from tkinter import messagebox, simpledialog, ttk
 
 import netcast
+import remote
 import winmon
 import winmute
 from pipeline import (APP_DIR, CUSTOM, LOG_FILE, PRESETS, RESOLUTIONS, CODECS, LATENCY, AUDIO_BITRATES, DEFAULTS,
@@ -144,6 +145,7 @@ class App:
         self.jobs = {}                     # id -> CastJob
         self.browser = None
         self.receiver = None
+        self.control_server = None         # remote.ControlServer, made when a cast first allows control
         self._was_muted = None
         self._loading_preset = False
         self._build_ui()
@@ -648,6 +650,9 @@ class App:
             bx.pack(side="right", padx=px(8))
             Btn(bx, "＋ Add picked", C["purple"], lambda j=job: self._add_to_job(j, self.chosen()), small=True).pack(
                 side="left", padx=px(3))
+            Btn(bx, "🖱 Block control" if job.control_code else "🖱 Allow control",
+                C["orange"] if job.control_code else C["cyan"], lambda j=job: self.toggle_control(j),
+                small=True).pack(side="left", padx=px(3))
             Btn(bx, "■ Stop", C["red"], lambda i=jid: self.stop_job(i), small=True).pack(side="left", padx=px(3))
             self.jobs_rows[jid] = (title, sub)
         self._tick(once=True)
@@ -664,11 +669,40 @@ class App:
             warn = ""
             if job.fps_now and job.fps_now < 0.85 * job.cfg["fps"]:
                 warn = "  ⚠ this PC can't keep up: lower the resolution or frame rate"
-            sub.config(text=(job.summary or "starting…") + fps + warn)
+            ctl = ""
+            if job.control_code:
+                who = job.controllers()
+                ctl = (f"\n🖱 Control allowed · code {job.control_code}" +
+                       (f" · controlled by {', '.join(who)}" if who else " · waiting for a screen to use it"))
+            sub.config(text=(job.summary or "starting…") + fps + warn + ctl)
         if self.receiver:
             self._render_rx()
         if not once:
             self.root.after(1000, self._tick)
+
+    def toggle_control(self, job):
+        """Lets the PCs receiving this cast use their mouse and keyboard here (and stops it again)."""
+        if job.control_code:
+            job.revoke_control()
+            self.status_var.set(f"Control of Screen {job.src[0] + 1} is switched off.")
+            self._render_jobs()
+            return
+        if not messagebox.askyesno(
+                "MultiCast - allow control",
+                "Let the PCs that receive this cast use their mouse and keyboard on this PC?\n\n"
+                "They will be able to click, type and open anything on this screen, as if they were sitting here. "
+                "Only PCs that are receiving this cast and know the code can do it.\n\n"
+                "You can switch it off at any time with \"Block control\" or by stopping the cast."):
+            return
+        try:
+            if not self.control_server:
+                self.control_server = remote.ControlServer()
+            code = job.allow_control(self.control_server)
+        except OSError as e:
+            messagebox.showerror("MultiCast", f"Could not allow control: {e}")
+            return
+        self.status_var.set(f"Control allowed. On the receiving PC press 🖱 Control and type the code {code}.")
+        self._render_jobs()
 
     # ================================================================== RECEIVE tab
     def _build_recv(self, tab):
@@ -760,6 +794,9 @@ class App:
             return
         try:
             self.receiver = netcast.GridReceiver(ffplay, socket.gethostname(), lambda: self.q.put(("rx", None)))
+            self.receiver.on_pause = lambda paused: self.q.put(
+                ("rxmsg", "Control paused: your mouse and keyboard work on this PC. Ctrl+Alt+End resumes." if paused
+                 else "Control resumed."))
             self.receiver.start()
             self.receiver.set_layout(self.rx_layout.get(), max(0, self.rx_mon_box.current()), self.rx_top.get())
         except OSError as e:
@@ -773,7 +810,8 @@ class App:
     def _render_rx(self):
         px = self.px
         items = self.receiver.list() if self.receiver else []
-        sig = tuple((i["num"], i["name"], i["w"], i["h"], i["audio"], i["solo"]) for i in items)
+        sig = tuple((i["num"], i["name"], i["w"], i["h"], i["audio"], i["solo"], i["control"], i["can_control"])
+                    for i in items)
         if sig == self._rx_sig:
             return
         self._rx_sig = sig
@@ -806,8 +844,37 @@ class App:
                 small=True).pack(side="left", padx=px(3))
             Btn(bx, "⛶ Back to grid" if it["solo"] else "⛶ Full screen", C["pink"],
                 lambda n=n, s=it["solo"]: self._solo(None if s else n), small=True).pack(side="left", padx=px(3))
+            if it["can_control"]:
+                Btn(bx, "🖱 Stop control" if it["control"] else "🖱 Control", C["orange"] if it["control"] else C["cyan"],
+                    lambda n=n, on=it["control"], nm=it["name"]: self.toggle_rx_control(n, nm, on),
+                    small=True).pack(side="left", padx=px(3))
             Btn(bx, "✕", C["red"], lambda n=n: self.receiver.disconnect(n), small=True).pack(side="left", padx=px(3))
         self._relayout(force=True)
+
+    def toggle_rx_control(self, num, name, on):
+        if not self.receiver:
+            return
+        if on:
+            self.receiver.release_control(num)
+            self.rx_status.set(f"Stopped controlling {name}.")
+            return
+        code = simpledialog.askstring("MultiCast - control " + name,
+                                      f"Type the 6-digit code shown on {name}\n"
+                                      "(there: Send tab → Casting now → 🖱 Allow control).", parent=self.root)
+        if not code:
+            return
+        self.rx_status.set(f"Connecting to {name}…")
+
+        def go():
+            try:
+                self.receiver.control(num, code.strip())
+                self.q.put(("rxmsg", f"Controlling {name}: click its window, then use your mouse and keyboard. "
+                                     f"Ctrl+Alt+End pauses and resumes."))
+            except PermissionError as e:
+                self.q.put(("rxerr", f"{name} said no: {e}"))
+            except OSError as e:
+                self.q.put(("rxerr", f"Could not reach {name} for control: {e}"))
+        threading.Thread(target=go, daemon=True).start()
 
     def _solo(self, num):
         if not self.receiver:
@@ -986,7 +1053,12 @@ class App:
                     self.go_btn.config(state="disabled")
                 elif kind == "rx":
                     self._render_rx()
-                elif kind in ("status", "started", "joined", "left", "warn", "error", "empty"):
+                elif kind == "rxmsg":
+                    self.rx_status.set(val)
+                elif kind == "rxerr":
+                    self.rx_status.set(val)
+                    messagebox.showwarning("MultiCast", val)
+                elif kind in ("status", "started", "joined", "left", "warn", "error", "empty", "control"):
                     jid, text = val
                     job = self.jobs.get(jid)
                     if not job:
@@ -995,6 +1067,8 @@ class App:
                         self.status_var.set(text)
                     elif kind == "started":
                         self.status_var.set(f"Casting Screen {job.src[0] + 1}: {text}")
+                    elif kind == "control":
+                        self.status_var.set(text)
                     elif kind == "joined":
                         self.status_var.set(f"Casting · {text} joined.")
                     elif kind == "left":
@@ -1030,6 +1104,8 @@ class App:
         self._update_mute()
         if self.receiver:
             self.receiver.stop()
+        if self.control_server:
+            self.control_server.stop()
         if self.browser:
             try:
                 self.browser.stop_discovery()

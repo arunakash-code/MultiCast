@@ -16,6 +16,7 @@ Up to 4K and HDR10, with sound. No cables, no cloud, no account.</p>
 | **Many → one (grid)** | Four phones cast to one TV, shown side by side. Tap a tile (or use the remote) to choose whose sound plays; double-tap / OK for full screen. |
 | **Many monitors** | On a PC with several monitors, share each one to a different device (Screen 1 → TV, Screen 2 → phone), or receive and spread several casts across your monitors, one per monitor. |
 | **Extra monitor** | With a free virtual display driver, Windows gets a new monitor that lives on your TV, phone or another PC. Drag windows onto it. |
+| **Remote control (PC → PC)** | When one PC casts to another, the receiving PC can use its own mouse and keyboard on the casting PC. Off by default, protected by a 6-digit code. |
 
 Every device runs the same app and can both send and receive:
 
@@ -70,6 +71,13 @@ MultiCast and StormCast are separate apps and can be installed side by side.
 
 **Several monitors on the PC:** under *Share this screen* choose a monitor and cast it; then choose another monitor and cast that to other screens. Each runs on its own.
 
+**Control another PC with this PC's mouse and keyboard:**
+1. On the PC that casts: under *Casting now*, press **🖱 Allow control** and confirm. It shows a 6-digit code.
+2. On the PC that receives: under *Showing now*, press **🖱 Control** on that screen and type the code.
+3. Click the video window. While it is in front, your mouse and keyboard work on the other PC. **Ctrl+Alt+End** pauses and resumes; click any other window to use this PC again.
+
+The casting PC can press **🖱 Block control** (or stop the cast) at any time, and any keys or buttons still held down are released. Only PCs that are receiving that cast and know the code can control it. Windows doesn't let MultiCast control windows that run as administrator unless MultiCast also runs as administrator. Phones and TVs can't be controlled this way.
+
 **Extra monitor:** open the *Extra monitor* tab and follow the steps. It uses the free, open-source [Virtual Display Driver](https://github.com/VirtualDrivers/Virtual-Display-Driver) to add a monitor to Windows, which you then cast like any other screen.
 
 If a device isn't listed, type its IP address. Receivers show their address on the *Ready to receive* screen.
@@ -81,7 +89,7 @@ If a device isn't listed, type its IP address. Receivers show their address on t
 - **HDR10** (Windows): turn on *Use HDR* in Windows display settings. HDR colour conversion runs on the CPU, so 4K HDR is limited to 30 fps.
 - **Phone sound:** Android only lets apps capture sound from apps that allow it. Most video and music apps do. Apps that protect their content (some streaming services) show black and send no sound. This is an Android rule.
 - **Delay:** typically around half a second between MultiCast devices. Google Cast adds 3–5 s.
-- **Ports used:** UDP 47810 (finding devices), TCP 47811 (stream), TCP 8765 (Google Cast). For StormCast devices also UDP 47800 and TCP 47801.
+- **Ports used:** UDP 47810 (finding devices), TCP 47811 (stream), TCP 47812 (remote control, only while allowed), TCP 8765 (Google Cast). For StormCast devices also UDP 47800 and TCP 47801.
 
 ## Build from source
 
@@ -96,6 +104,7 @@ multicast.py        Windows app (window, tabs, settings)
 pipeline.py         capture + encoding with FFmpeg, Google Cast, one cast job per monitor
 netcast.py          network: finding devices, sending to many screens, the receive grid
 winmon.py           monitors, virtual display detection, window placement
+remote.py           remote control: mouse and keyboard from the receiving PC to the casting PC
 winmute.py          mutes / restores the PC speakers while casting
 MultiCast.bat       starts the Windows app
 setup.ps1           one-time setup on Windows
